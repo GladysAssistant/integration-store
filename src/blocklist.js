@@ -179,6 +179,16 @@ export function findBlocklistEntry({ storeSlug, owner, blocklist }) {
 }
 
 /**
+ * Tell whether a store_slug is excluded by the blocklist.
+ * @param {string} storeSlug - "owner/repo".
+ * @param {{repositories: object, owners: object}} blocklist - Loaded blocklist.
+ * @returns {boolean} True when the repository or its owner is blocked.
+ */
+export function isBlocked(storeSlug, blocklist) {
+  return findBlocklistEntry({ storeSlug, owner: storeSlug.split('/')[0], blocklist }) !== null;
+}
+
+/**
  * Author-facing rejection reason of a blocked repository, as published in
  * rejected.json: always prefixed by "blocklist:" so the removal is auditable,
  * carrying the public reason and the reference of the entry.

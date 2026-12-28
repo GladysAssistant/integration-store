@@ -4,7 +4,7 @@ import path from 'node:path';
 
 import { ListObjectsV2Command, PutObjectCommand, S3Client } from '@aws-sdk/client-s3';
 
-import { INTEGRATIONS_DIR_NAME, UPLOAD_CONCURRENCY } from './constants.js';
+import { FIRST_SEEN_FILE_NAME, INTEGRATIONS_DIR_NAME, UPLOAD_CONCURRENCY } from './constants.js';
 import { mapWithConcurrency } from './mapWithConcurrency.js';
 
 /**
@@ -31,10 +31,10 @@ function contentTypeFor(key) {
 }
 
 /**
- * Documents rebuilt on every crawl: the index, its lite projection and the
- * rejection list.
+ * Documents rebuilt on every crawl: the index, its lite projection, the first
+ * indexing dates and the rejection list.
  */
-const CRAWL_DOCUMENT_KEYS = new Set(['index.json', 'index-lite.json', 'rejected.json']);
+const CRAWL_DOCUMENT_KEYS = new Set(['index.json', 'index-lite.json', FIRST_SEEN_FILE_NAME, 'rejected.json']);
 
 /**
  * Cache-Control to publish a file with. The index and rejection documents are
@@ -60,7 +60,7 @@ function cacheControlFor(key) {
 /**
  * Publication phases of the object keys: everything the crawl documents
  * reference (covers, docs, per-integration entries, schemas) first, the crawl
- * documents themselves (index.json, index-lite.json, rejected.json) only once
+ * documents themselves (CRAWL_DOCUMENT_KEYS) only once
  * the first phase is fully written. A consumer that reads a freshly published
  * index thus never follows a `cover_url`, a `docs` URL or an `entry_url` to an
  * object not uploaded yet, and a run that fails midway leaves the previous
@@ -206,8 +206,7 @@ function etagMatches(etag, body) {
  * never, and a per-integration entry file only changes when its integration
  * does (a new manifest version, a GitHub metadata change), so this turns the
  * dominant, per-integration write cost into a one-off: at steady state a
- * crawl re-writes just the three crawl documents (index.json, index-lite.json
- * and rejected.json) plus the few entries that changed, instead of every cover
+ * crawl re-writes just the crawl documents (CRAWL_DOCUMENT_KEYS) plus the few entries that changed, instead of every cover
  * and every entry, keeping the write volume (Class A on R2) roughly constant
  * regardless of the store size.
  *

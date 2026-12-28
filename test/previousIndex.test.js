@@ -1,6 +1,6 @@
 import { expect } from 'chai';
 
-import { fetchPreviousIndex } from '../src/previousIndex.js';
+import { fetchPreviousFirstSeen, fetchPreviousIndex } from '../src/previousIndex.js';
 
 const STORE_BASE_URL = 'https://gladysassistant.github.io/integration-store';
 
@@ -56,6 +56,49 @@ describe('fetchPreviousIndex', () => {
         expect.fail('should have thrown');
       } catch (e) {
         expect(e.message).to.equal('previous index has an unexpected shape: refusing to rebuild without it');
+      }
+    }
+  });
+});
+
+describe('fetchPreviousFirstSeen', () => {
+  it('should fetch and return the previously published dates', async () => {
+    const urls = [];
+    const fetchFn = async (url) => {
+      urls.push(url);
+      return new Response('{"john/demo":"2026-07-01T00:00:00.000Z"}');
+    };
+    expect(await fetchPreviousFirstSeen({ storeBaseUrl: STORE_BASE_URL, fetchFn })).to.deep.equal({
+      'john/demo': '2026-07-01T00:00:00.000Z',
+    });
+    expect(urls).to.deep.equal([`${STORE_BASE_URL}/first-seen.json`]);
+  });
+
+  it('should return no date when the file is not published yet', async () => {
+    const fetchFn = async () => new Response('not found', { status: 404 });
+    expect(await fetchPreviousFirstSeen({ storeBaseUrl: STORE_BASE_URL, fetchFn })).to.deep.equal({});
+  });
+
+  it('should throw on any other HTTP failure', async () => {
+    const fetchFn = async () => new Response('oops', { status: 503 });
+    try {
+      await fetchPreviousFirstSeen({ storeBaseUrl: STORE_BASE_URL, fetchFn });
+      expect.fail('should have thrown');
+    } catch (e) {
+      expect(e.message).to.equal(
+        'previous first-seen dates download failed (HTTP 503): refusing to rebuild without it',
+      );
+    }
+  });
+
+  it('should throw when the file has an unexpected shape', async () => {
+    for (const body of ['null', '[]', '{"john/demo": 12}']) {
+      const fetchFn = async () => new Response(body);
+      try {
+        await fetchPreviousFirstSeen({ storeBaseUrl: STORE_BASE_URL, fetchFn });
+        expect.fail('should have thrown');
+      } catch (e) {
+        expect(e.message).to.equal('previous first-seen dates has an unexpected shape: refusing to rebuild without it');
       }
     }
   });

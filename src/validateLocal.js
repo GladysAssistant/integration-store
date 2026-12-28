@@ -159,7 +159,7 @@ export async function validateLocalIntegration({
     warning('cover_image: missing — the placeholder cover would be used');
   } else {
     const downloaded = await downloadCover({ url: manifest.cover_image });
-    if (downloaded.status === 'error') {
+    if (downloaded.status !== 'ok') {
       warning(`cover_image: ${downloaded.reason} — the placeholder cover would be used`);
     } else {
       const coverValidation = validateCover(downloaded.data);

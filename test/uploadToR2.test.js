@@ -124,6 +124,7 @@ describe('uploadDirectory', () => {
     await mkdir(path.join(dir, 'covers'), { recursive: true });
     await writeFile(path.join(dir, 'index.json'), '{"index_format":1}');
     await writeFile(path.join(dir, 'index-lite.json'), '{"index_format":1}');
+    await writeFile(path.join(dir, 'first-seen.json'), '{}');
     await writeFile(path.join(dir, 'rejected.json'), '[]');
     await writeFile(path.join(dir, 'manifest.schema.json'), '{"$id":"schema"}');
     await writeFile(path.join(dir, 'covers', 'placeholder.png'), Buffer.from('png-bytes'));
@@ -156,6 +157,7 @@ describe('uploadDirectory', () => {
       'extra.bin',
       'integrations/john--demo.json',
       'manifest.schema.json',
+      'first-seen.json',
       'index-lite.json',
       'index.json',
       'rejected.json',
@@ -189,6 +191,7 @@ describe('uploadDirectory', () => {
     const byKey = Object.fromEntries(uploads.map((u) => [u.key, u]));
     expect(byKey['index.json'].cacheControl).to.equal('public, max-age=300');
     expect(byKey['index-lite.json'].cacheControl).to.equal('public, max-age=300');
+    expect(byKey['first-seen.json'].cacheControl).to.equal('public, max-age=300');
     expect(byKey['rejected.json'].cacheControl).to.equal('public, max-age=300');
     expect(byKey['integrations/john--demo.json'].cacheControl).to.equal('public, max-age=300');
     expect(byKey['manifest.schema.json'].cacheControl).to.equal('public, max-age=86400');
@@ -205,9 +208,14 @@ describe('uploadDirectory', () => {
     await uploadDirectory({ dir, putObject, logger: { log: () => {} } });
 
     const firstCrawlDocument = uploads.findIndex((key) =>
-      ['index.json', 'index-lite.json', 'rejected.json'].includes(key),
+      ['index.json', 'index-lite.json', 'first-seen.json', 'rejected.json'].includes(key),
     );
-    expect(uploads.slice(firstCrawlDocument)).to.have.members(['index.json', 'index-lite.json', 'rejected.json']);
+    expect(uploads.slice(firstCrawlDocument)).to.have.members([
+      'index.json',
+      'index-lite.json',
+      'first-seen.json',
+      'rejected.json',
+    ]);
     expect(uploads.slice(0, firstCrawlDocument)).to.include('integrations/john--demo.json');
     expect(uploads.slice(0, firstCrawlDocument)).to.include('covers/john--demo.jpg');
     expect(uploads.slice(0, firstCrawlDocument)).to.include('docs/john--demo/en.md');
@@ -259,6 +267,7 @@ describe('uploadDirectory', () => {
       'docs/john--demo/en.md',
       'extra.bin',
       'manifest.schema.json',
+      'first-seen.json',
       'index-lite.json',
       'index.json',
       'rejected.json',
@@ -282,14 +291,15 @@ describe('uploadDirectory', () => {
     const { uploaded } = await uploadDirectory({ dir, putObject, concurrency: 3, logger: { log: () => {} } });
 
     expect(maxInFlight).to.equal(3);
-    expect(uploaded).to.have.lengthOf(10);
+    expect(uploaded).to.have.lengthOf(11);
     // Every referenced object is fully written before the first crawl document starts.
     const firstCrawlDocumentStart = events.findIndex((event) =>
-      ['start index.json', 'start index-lite.json', 'start rejected.json'].includes(event),
+      ['start index.json', 'start index-lite.json', 'start first-seen.json', 'start rejected.json'].includes(event),
     );
     const lastReferencedEnd = events.findLastIndex(
       (event) =>
-        event.startsWith('end ') && !['index.json', 'index-lite.json', 'rejected.json'].includes(event.slice(4)),
+        event.startsWith('end ') &&
+        !['index.json', 'index-lite.json', 'first-seen.json', 'rejected.json'].includes(event.slice(4)),
     );
     expect(lastReferencedEnd).to.be.below(firstCrawlDocumentStart);
   });
