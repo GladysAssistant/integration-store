@@ -21,6 +21,7 @@ describe('writeOutput', () => {
 
   it('should write index.json, index-lite.json, rejected.json, the schemas, the covers, the placeholder and the docs', async () => {
     const index = { index_format: 1, generated_at: '2026-07-13T08:00:00.000Z', integrations: [] };
+    const firstSeen = { 'john/demo': '2026-07-01T00:00:00.000Z' };
     const rejected = [{ store_slug: 'a/b', level: 'error', reason: 'nope', checked_at: '2026-07-13T08:00:00.000Z' }];
     const coverFiles = [{ fileName: 'john--demo.jpg', data: Buffer.from('jpeg-bytes') }];
     const docsFiles = [
@@ -28,11 +29,12 @@ describe('writeOutput', () => {
       { fileName: 'john--demo/fr.md', data: Buffer.from('# Doc française') },
     ];
 
-    await writeOutput({ outputDir, index, rejected, coverFiles, docsFiles });
+    await writeOutput({ outputDir, index, firstSeen, rejected, coverFiles, docsFiles });
 
     expect(JSON.parse(await readFile(path.join(outputDir, 'index.json'), 'utf8'))).to.deep.equal(index);
     expect(JSON.parse(await readFile(path.join(outputDir, 'index-lite.json'), 'utf8'))).to.deep.equal(index);
     expect(JSON.parse(await readFile(path.join(outputDir, 'rejected.json'), 'utf8'))).to.deep.equal(rejected);
+    expect(JSON.parse(await readFile(path.join(outputDir, 'first-seen.json'), 'utf8'))).to.deep.equal(firstSeen);
 
     const publishedSchema = JSON.parse(await readFile(path.join(outputDir, 'manifest.schema.json'), 'utf8'));
     expect(publishedSchema.$id).to.equal('https://gladysassistant.github.io/integration-store/manifest.schema.json');
@@ -72,7 +74,7 @@ describe('writeOutput', () => {
       integrations: [{ store_slug: 'john/demo', repo_url: 'https://github.com/john/demo', manifest }],
     };
 
-    await writeOutput({ outputDir, index, rejected: [], coverFiles: [], docsFiles: [] });
+    await writeOutput({ outputDir, index, firstSeen: {}, rejected: [], coverFiles: [], docsFiles: [] });
 
     const liteIndex = JSON.parse(await readFile(path.join(outputDir, 'index-lite.json'), 'utf8'));
     expect(liteIndex).to.deep.equal(buildLiteIndex(index));
@@ -114,7 +116,7 @@ describe('writeOutput', () => {
       integrations: [janeEntry, johnEntry],
     };
 
-    await writeOutput({ outputDir, index, rejected: [], coverFiles: [], docsFiles: [] });
+    await writeOutput({ outputDir, index, firstSeen: {}, rejected: [], coverFiles: [], docsFiles: [] });
 
     const johnFile = await readFile(path.join(outputDir, 'integrations', 'john--demo.json'), 'utf8');
     expect(JSON.parse(johnFile)).to.deep.equal(johnEntry);
@@ -132,6 +134,7 @@ describe('writeOutput', () => {
     await writeOutput({
       outputDir,
       index: { index_format: 1, generated_at: 'x', integrations: [] },
+      firstSeen: {},
       rejected: [],
       coverFiles: [],
       docsFiles: [],
@@ -143,11 +146,12 @@ describe('writeOutput', () => {
     await writeOutput({
       outputDir,
       index: { index_format: 1, generated_at: 'x', integrations: [] },
+      firstSeen: {},
       rejected: [],
       coverFiles: [],
       docsFiles: [],
     });
-    for (const fileName of ['index.json', 'index-lite.json', 'rejected.json']) {
+    for (const fileName of ['index.json', 'index-lite.json', 'first-seen.json', 'rejected.json']) {
       const raw = await readFile(path.join(outputDir, fileName), 'utf8');
       expect(raw.endsWith('\n')).to.equal(true);
     }

@@ -19,6 +19,11 @@ on:
   schedule:
     - cron: '13 * * * *'
   workflow_dispatch:
+    inputs:
+      allow_shrink:
+        description: Publish even if many integrations disappeared from the index
+        type: boolean
+        default: false
   push:
     branches: [main]
 
@@ -47,6 +52,7 @@ jobs:
       - name: Build and publish index to R2
         run: npm run build-index
         env:
+          ALLOW_SHRINK: ${{ inputs.allow_shrink }}
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           STORE_BASE_URL: ${{ vars.STORE_BASE_URL }}
           R2_ACCOUNT_ID: ${{ vars.R2_ACCOUNT_ID }}

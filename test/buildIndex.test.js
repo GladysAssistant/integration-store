@@ -764,6 +764,156 @@ describe('buildIndex', () => {
       });
       expect(index.integrations[0].first_seen_at).to.equal(NOW);
     });
+
+    it('should give its date back to an integration that left the index and comes back', async () => {
+      const { index, firstSeen } = await buildIndex({
+        ...optionsFor(repository('john', 'back-again')),
+        previousIndex: { generated_at: '2026-07-13T07:00:00.000Z', integrations: [] },
+        previousFirstSeen: { 'john/back-again': '2026-03-01T00:00:00.000Z' },
+      });
+      expect(index.integrations[0].first_seen_at).to.equal('2026-03-01T00:00:00.000Z');
+      expect(firstSeen).to.deep.equal({ 'john/back-again': '2026-03-01T00:00:00.000Z' });
+    });
+
+    it('should publish the dates of every integration ever indexed, sorted, the absent ones included', async () => {
+      const { firstSeen } = await buildIndex({
+        ...optionsFor(repository('john', 'brand-new')),
+        previousIndex: {
+          generated_at: '2026-07-13T07:00:00.000Z',
+          integrations: [
+            { store_slug: 'zoe/in-previous-index', first_seen_at: '2026-04-01T00:00:00.000Z' },
+            { store_slug: 'zoe/undated' },
+          ],
+        },
+        previousFirstSeen: { 'adam/long-gone': '2026-02-01T00:00:00.000Z' },
+      });
+      expect(Object.entries(firstSeen)).to.deep.equal([
+        ['adam/long-gone', '2026-02-01T00:00:00.000Z'],
+        ['john/brand-new', NOW],
+        ['zoe/in-previous-index', '2026-04-01T00:00:00.000Z'],
+      ]);
+    });
+
+    it('should forget the date of a blocked integration', async () => {
+      const { firstSeen } = await buildIndex({
+        ...optionsFor(repository('mallory', 'evil')),
+        previousFirstSeen: { 'mallory/evil': '2026-02-01T00:00:00.000Z' },
+        blocklist: { repositories: {}, owners: { mallory: { reason: 'fraud', reference: 'https://example.com' } } },
+      });
+      expect(firstSeen).to.deep.equal({});
+    });
+  });
+
+  describe('transient download failures', () => {
+    const UNAVAILABLE = { status: 'unavailable', reason: 'download failed (HTTP 503)' };
+    const COVER_URL = 'https://example.com/cover.jpg';
+    const FIRST_SEEN_AT = '2026-03-01T00:00:00.000Z';
+    const previousEntry = {
+      store_slug: 'john/demo',
+      manifest: manifest({ version: '0.9.0' }),
+      cover_url: `${STORE_BASE_URL}/covers/john--demo.jpg`,
+      docs: {
+        en: `${STORE_BASE_URL}/docs/john--demo/en.md`,
+        fr: `${STORE_BASE_URL}/docs/john--demo/fr.md`,
+        de: `${STORE_BASE_URL}/docs/john--demo/de.md`,
+      },
+      first_seen_at: FIRST_SEEN_AT,
+    };
+
+    /**
+     * Index john/demo, every download succeeding unless overridden.
+     * @param {object} [overrides] - buildIndex options to override.
+     * @returns {Promise<object>} buildIndex result.
+     */
+    function build(overrides = {}) {
+      return buildIndex({
+        repositories: [repository('john', 'demo')],
+        fetchManifestFile: async () => ({ status: 'ok', raw: JSON.stringify(manifest({ cover_image: COVER_URL })) }),
+        fetchDocFile: fakeDocFetcher(),
+        checkDockerImage: fakeImageChecker(),
+        downloadCover: async () => ({ status: 'ok', data: makeFakeJpeg(COVER_WIDTH, COVER_HEIGHT) }),
+        storeBaseUrl: STORE_BASE_URL,
+        now: NOW,
+        previousIndex: { generated_at: '2026-07-13T07:00:00.000Z', integrations: [previousEntry] },
+        ...overrides,
+      });
+    }
+
+    const reasons = (rejected) => rejected.map(({ level, reason }) => ({ level, reason }));
+
+    it('should keep the previous entry when the manifest is unavailable', async () => {
+      const { index, rejected, coverFiles, docsFiles } = await build({ fetchManifestFile: async () => UNAVAILABLE });
+      expect(index.integrations).to.deep.equal([previousEntry]);
+      expect(coverFiles).to.deep.equal([]);
+      expect(docsFiles).to.deep.equal([]);
+      expect(reasons(rejected)).to.deep.equal([
+        {
+          level: 'warning',
+          reason: 'gladys-assistant-integration.json: download failed (HTTP 503) — previously published entry kept',
+        },
+      ]);
+    });
+
+    it('should keep the previous entry when a mandatory documentation file is unavailable', async () => {
+      const { index, rejected } = await build({ fetchDocFile: fakeDocFetcher({ 'john/demo/fr': UNAVAILABLE }) });
+      expect(index.integrations).to.deep.equal([previousEntry]);
+      expect(reasons(rejected)).to.deep.equal([
+        { level: 'warning', reason: 'docs/fr.md: download failed (HTTP 503) — previously published entry kept' },
+      ]);
+    });
+
+    it('should reject an integration that was not published yet', async () => {
+      const unavailable = {
+        'gladys-assistant-integration.json': { fetchManifestFile: async () => UNAVAILABLE },
+        'docs/en.md': { fetchDocFile: fakeDocFetcher({ 'john/demo/en': UNAVAILABLE }) },
+      };
+      for (const [file, overrides] of Object.entries(unavailable)) {
+        const { index, rejected } = await build({ ...overrides, previousIndex: null });
+        expect(index.integrations).to.deep.equal([]);
+        expect(reasons(rejected)).to.deep.equal([{ level: 'error', reason: `${file}: download failed (HTTP 503)` }]);
+      }
+    });
+
+    it('should still remove a published integration on a definitive answer', async () => {
+      const { index, firstSeen } = await build({ fetchManifestFile: async () => ({ status: 'not_found' }) });
+      expect(index.integrations).to.deep.equal([]);
+      expect(firstSeen).to.deep.equal({ 'john/demo': FIRST_SEEN_AT });
+    });
+
+    it('should keep the previous optional documentation when it is unavailable', async () => {
+      const { index, rejected } = await build({
+        fetchDocFile: fakeDocFetcher({ 'john/demo/de': UNAVAILABLE, 'john/demo/es': UNAVAILABLE }),
+      });
+      expect(index.integrations[0].manifest.version).to.equal(validManifest.version);
+      expect(index.integrations[0].docs).to.deep.equal(previousEntry.docs);
+      expect(reasons(rejected)).to.deep.equal([
+        { level: 'warning', reason: 'docs/de.md: download failed (HTTP 503) — previously published version kept' },
+        {
+          level: 'warning',
+          reason: 'docs/es.md: download failed (HTTP 503) — indexed without the es documentation',
+        },
+      ]);
+    });
+
+    it('should keep the previous cover when it is unavailable', async () => {
+      const { index, rejected, coverFiles } = await build({ downloadCover: async () => UNAVAILABLE });
+      expect(index.integrations[0].cover_url).to.equal(previousEntry.cover_url);
+      expect(coverFiles).to.deep.equal([]);
+      expect(reasons(rejected)).to.deep.equal([
+        {
+          level: 'warning',
+          reason: 'cover_image: download failed (HTTP 503) — previously published cover kept',
+        },
+      ]);
+    });
+
+    it('should use the placeholder when no cover was published before', async () => {
+      const { index, rejected } = await build({ downloadCover: async () => UNAVAILABLE, previousIndex: null });
+      expect(index.integrations[0].cover_url).to.equal(`${STORE_BASE_URL}/covers/placeholder.png`);
+      expect(reasons(rejected)).to.deep.equal([
+        { level: 'warning', reason: 'cover_image: download failed (HTTP 503) — placeholder used' },
+      ]);
+    });
   });
 
   it('should produce a deterministic output sorted by store_slug regardless of input order', async () => {

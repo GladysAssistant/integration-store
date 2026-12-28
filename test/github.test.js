@@ -23,6 +23,8 @@ function searchItem(owner, repo) {
 
 const silentLogger = { warn: () => {} };
 
+const noSleep = async () => {};
+
 describe('searchRepositoriesByTopic', () => {
   it('should query the topic and map repository metadata', async () => {
     const calls = [];
@@ -400,7 +402,7 @@ describe('fetchManifestFile', () => {
       requestOptions = options;
       return new Response('{"manifest_version":1}');
     };
-    const result = await fetchManifestFile({ ...params, fetchFn });
+    const result = await fetchManifestFile({ ...params, fetchFn, sleepFn: noSleep });
     expect(result).to.deep.equal({ status: 'ok', raw: '{"manifest_version":1}' });
     expect(requestedUrl).to.equal('https://raw.githubusercontent.com/john/demo/main/gladys-assistant-integration.json');
     expect(requestOptions.signal).to.be.instanceOf(AbortSignal);
@@ -408,35 +410,35 @@ describe('fetchManifestFile', () => {
 
   it('should handle an empty response body', async () => {
     const fetchFn = async () => new Response(null, { status: 200 });
-    expect(await fetchManifestFile({ ...params, fetchFn })).to.deep.equal({ status: 'ok', raw: '' });
+    expect(await fetchManifestFile({ ...params, fetchFn, sleepFn: noSleep })).to.deep.equal({ status: 'ok', raw: '' });
   });
 
-  it('should report network failures as errors', async () => {
+  it('should report network failures as unavailable', async () => {
     const fetchFn = async () => {
       throw new Error('getaddrinfo ENOTFOUND raw.githubusercontent.com');
     };
-    expect(await fetchManifestFile({ ...params, fetchFn })).to.deep.equal({
-      status: 'error',
+    expect(await fetchManifestFile({ ...params, fetchFn, sleepFn: noSleep })).to.deep.equal({
+      status: 'unavailable',
       reason: 'download failed (getaddrinfo ENOTFOUND raw.githubusercontent.com)',
     });
   });
 
   it('should report a missing manifest as not_found', async () => {
     const fetchFn = async () => new Response('Not Found', { status: 404 });
-    expect(await fetchManifestFile({ ...params, fetchFn })).to.deep.equal({ status: 'not_found' });
+    expect(await fetchManifestFile({ ...params, fetchFn, sleepFn: noSleep })).to.deep.equal({ status: 'not_found' });
   });
 
-  it('should report other HTTP failures as errors', async () => {
+  it('should report server failures as unavailable', async () => {
     const fetchFn = async () => new Response('oops', { status: 500 });
-    expect(await fetchManifestFile({ ...params, fetchFn })).to.deep.equal({
-      status: 'error',
+    expect(await fetchManifestFile({ ...params, fetchFn, sleepFn: noSleep })).to.deep.equal({
+      status: 'unavailable',
       reason: 'download failed (HTTP 500)',
     });
   });
 
   it('should reject a file too large to be a manifest', async () => {
     const fetchFn = async () => new Response('x'.repeat(101 * 1024));
-    expect(await fetchManifestFile({ ...params, fetchFn })).to.deep.equal({
+    expect(await fetchManifestFile({ ...params, fetchFn, sleepFn: noSleep })).to.deep.equal({
       status: 'error',
       reason: 'file too large (> 100 KB)',
     });
@@ -454,7 +456,7 @@ describe('fetchDocFile', () => {
       requestOptions = options;
       return new Response('# My integration');
     };
-    const result = await fetchDocFile({ ...params, fetchFn });
+    const result = await fetchDocFile({ ...params, fetchFn, sleepFn: noSleep });
     expect(result).to.deep.equal({ status: 'ok', raw: '# My integration' });
     expect(requestedUrl).to.equal('https://raw.githubusercontent.com/john/demo/main/docs/en.md');
     expect(requestOptions.signal).to.be.instanceOf(AbortSignal);
@@ -462,30 +464,30 @@ describe('fetchDocFile', () => {
 
   it('should report a missing documentation file as not_found', async () => {
     const fetchFn = async () => new Response('Not Found', { status: 404 });
-    expect(await fetchDocFile({ ...params, fetchFn })).to.deep.equal({ status: 'not_found' });
+    expect(await fetchDocFile({ ...params, fetchFn, sleepFn: noSleep })).to.deep.equal({ status: 'not_found' });
   });
 
-  it('should report other HTTP failures as errors', async () => {
+  it('should report server failures as unavailable', async () => {
     const fetchFn = async () => new Response('oops', { status: 500 });
-    expect(await fetchDocFile({ ...params, fetchFn })).to.deep.equal({
-      status: 'error',
+    expect(await fetchDocFile({ ...params, fetchFn, sleepFn: noSleep })).to.deep.equal({
+      status: 'unavailable',
       reason: 'download failed (HTTP 500)',
     });
   });
 
-  it('should report network failures as errors', async () => {
+  it('should report network failures as unavailable', async () => {
     const fetchFn = async () => {
       throw new Error('getaddrinfo ENOTFOUND raw.githubusercontent.com');
     };
-    expect(await fetchDocFile({ ...params, fetchFn })).to.deep.equal({
-      status: 'error',
+    expect(await fetchDocFile({ ...params, fetchFn, sleepFn: noSleep })).to.deep.equal({
+      status: 'unavailable',
       reason: 'download failed (getaddrinfo ENOTFOUND raw.githubusercontent.com)',
     });
   });
 
   it('should reject a file too large to be a documentation page', async () => {
     const fetchFn = async () => new Response('x'.repeat(201 * 1024));
-    expect(await fetchDocFile({ ...params, fetchFn })).to.deep.equal({
+    expect(await fetchDocFile({ ...params, fetchFn, sleepFn: noSleep })).to.deep.equal({
       status: 'error',
       reason: 'file too large (> 200 KB)',
     });
@@ -500,7 +502,7 @@ describe('downloadCover', () => {
       requestOptions = options;
       return new Response(data);
     };
-    const result = await downloadCover({ url: 'https://example.com/cover.jpg', fetchFn });
+    const result = await downloadCover({ url: 'https://example.com/cover.jpg', fetchFn, sleepFn: noSleep });
     expect(result.status).to.equal('ok');
     expect(result.data.equals(data)).to.equal(true);
     expect(requestOptions.redirect).to.equal('manual');
@@ -539,7 +541,7 @@ describe('downloadCover', () => {
 
   it('should reject a redirect instead of following it', async () => {
     const fetchFn = async () => new Response('moved', { status: 301 });
-    expect(await downloadCover({ url: 'https://example.com/cover.jpg', fetchFn })).to.deep.equal({
+    expect(await downloadCover({ url: 'https://example.com/cover.jpg', fetchFn, sleepFn: noSleep })).to.deep.equal({
       status: 'error',
       reason: 'redirect not followed (HTTP 301) — serve the cover from a direct URL',
     });
@@ -547,14 +549,14 @@ describe('downloadCover', () => {
 
   it('should handle an empty response body', async () => {
     const fetchFn = async () => new Response(null, { status: 200 });
-    const result = await downloadCover({ url: 'https://example.com/cover.jpg', fetchFn });
+    const result = await downloadCover({ url: 'https://example.com/cover.jpg', fetchFn, sleepFn: noSleep });
     expect(result.status).to.equal('ok');
     expect(result.data.length).to.equal(0);
   });
 
   it('should report HTTP failures', async () => {
     const fetchFn = async () => new Response('Not Found', { status: 404 });
-    expect(await downloadCover({ url: 'https://example.com/cover.jpg', fetchFn })).to.deep.equal({
+    expect(await downloadCover({ url: 'https://example.com/cover.jpg', fetchFn, sleepFn: noSleep })).to.deep.equal({
       status: 'error',
       reason: 'download failed (HTTP 404)',
     });
@@ -564,8 +566,8 @@ describe('downloadCover', () => {
     const fetchFn = async () => {
       throw new Error('getaddrinfo ENOTFOUND example.com');
     };
-    expect(await downloadCover({ url: 'https://example.com/cover.jpg', fetchFn })).to.deep.equal({
-      status: 'error',
+    expect(await downloadCover({ url: 'https://example.com/cover.jpg', fetchFn, sleepFn: noSleep })).to.deep.equal({
+      status: 'unavailable',
       reason: 'download failed (getaddrinfo ENOTFOUND example.com)',
     });
   });
@@ -577,4 +579,79 @@ describe('downloadCover', () => {
       reason: 'expected ≤ 150 KB, got more than 1024 KB',
     });
   });
+});
+
+describe('download retries', () => {
+  const params = { owner: 'john', repo: 'demo', defaultBranch: 'main', lang: 'en' };
+  const downloads = {
+    fetchManifestFile: (options) => fetchManifestFile({ ...params, ...options }),
+    fetchDocFile: (options) => fetchDocFile({ ...params, ...options }),
+    downloadCover: (options) => downloadCover({ url: 'https://example.com/cover.jpg', ...options }),
+  };
+
+  /**
+   * Run a download against a scripted list of answers (a Response, or an
+   * Error to throw), recording the delays waited between the attempts.
+   * @param {Function} download - One of the downloads above.
+   * @param {(Response|Error)[]} answers - Successive answers of the host.
+   * @returns {Promise<{result: object, sleeps: number[], unused: number}>} Outcome.
+   */
+  async function run(download, answers) {
+    const sleeps = [];
+    const queue = [...answers];
+    const fetchFn = async () => {
+      const answer = queue.shift();
+      if (answer instanceof Error) {
+        throw answer;
+      }
+      return answer;
+    };
+    const result = await download({ fetchFn, sleepFn: async (ms) => sleeps.push(ms) });
+    return { result, sleeps, unused: queue.length };
+  }
+
+  for (const [name, download] of Object.entries(downloads)) {
+    describe(name, () => {
+      it('should retry a 5xx then a network error, and succeed', async () => {
+        const { result, sleeps } = await run(download, [
+          new Response('oops', { status: 503 }),
+          new Error('socket hang up'),
+          new Response('content'),
+        ]);
+        expect(result.status).to.equal('ok');
+        expect(sleeps).to.deep.equal([1000, 3000]);
+      });
+
+      it('should give up as unavailable once the retries are exhausted', async () => {
+        const { result, sleeps } = await run(download, [
+          new Response(null, { status: 503 }),
+          new Response('slow down', { status: 429 }),
+          new Response('oops', { status: 503 }),
+        ]);
+        expect(result).to.deep.equal({ status: 'unavailable', reason: 'download failed (HTTP 503)' });
+        expect(sleeps).to.deep.equal([1000, 3000]);
+      });
+
+      it('should not retry a definitive answer', async () => {
+        const { result, sleeps, unused } = await run(download, [
+          new Response('forbidden', { status: 403 }),
+          new Response('content'),
+        ]);
+        expect(result).to.deep.equal({ status: 'error', reason: 'download failed (HTTP 403)' });
+        expect(sleeps).to.deep.equal([]);
+        expect(unused).to.equal(1);
+      });
+
+      it('should not retry a timeout', async () => {
+        const timeout = new DOMException('The operation was aborted due to timeout', 'TimeoutError');
+        const { result, sleeps, unused } = await run(download, [timeout, new Response('content')]);
+        expect(result).to.deep.equal({
+          status: 'unavailable',
+          reason: 'download failed (The operation was aborted due to timeout)',
+        });
+        expect(sleeps).to.deep.equal([]);
+        expect(unused).to.equal(1);
+      });
+    });
+  }
 });

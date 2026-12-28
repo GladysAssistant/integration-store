@@ -3,9 +3,10 @@ import { buildIndex } from './buildIndex.js';
 import { loadCategoryAdditions, loadCategoryFallback } from './categories.js';
 import { loadCountryFallback } from './countries.js';
 import { checkDockerImage } from './checkDockerImage.js';
+import { checkIndexShrink } from './checkIndexShrink.js';
 import { DEFAULT_OUTPUT_DIR, DEFAULT_STORE_BASE_URL, REJECTION_LEVELS, STORE_TOPIC } from './constants.js';
 import { downloadCover, fetchDocFile, fetchManifestFile, searchRepositoriesByTopic } from './github.js';
-import { fetchPreviousIndex } from './previousIndex.js';
+import { fetchPreviousFirstSeen, fetchPreviousIndex } from './previousIndex.js';
 import { createR2Client, createR2ListObjects, createR2PutObject, uploadDirectory } from './uploadToR2.js';
 import { writeOutput } from './writeOutput.js';
 
@@ -27,7 +28,11 @@ console.log(
     : `Previous index fetched (${previousIndex.integrations.length} entries): first_seen_at carried over.`,
 );
 
-const { index, rejected, coverFiles, docsFiles } = await buildIndex({
+// The dates of the integrations the previous index lacks (gone, maybe back).
+const previousFirstSeen = await fetchPreviousFirstSeen({ storeBaseUrl });
+const blocklist = loadBlocklist();
+
+const { index, firstSeen, rejected, coverFiles, docsFiles } = await buildIndex({
   repositories,
   fetchManifestFile,
   fetchDocFile,
@@ -39,10 +44,11 @@ const { index, rejected, coverFiles, docsFiles } = await buildIndex({
   categoryAdditions: loadCategoryAdditions(),
   countryFallback: loadCountryFallback(),
   previousIndex,
-  blocklist: loadBlocklist(),
+  previousFirstSeen,
+  blocklist,
 });
 
-await writeOutput({ outputDir, index, rejected, coverFiles, docsFiles });
+await writeOutput({ outputDir, index, firstSeen, rejected, coverFiles, docsFiles });
 
 const errorCount = rejected.filter((entry) => entry.level === REJECTION_LEVELS.ERROR).length;
 const warningCount = rejected.length - errorCount;
@@ -58,6 +64,9 @@ for (const entry of rejected) {
 // tests and dry runs).
 const bucket = process.env.R2_BUCKET;
 if (bucket) {
+  if (process.env.ALLOW_SHRINK !== 'true') {
+    checkIndexShrink({ index, previousIndex, blocklist });
+  }
   const client = createR2Client({
     accountId: process.env.R2_ACCOUNT_ID,
     accessKeyId: process.env.R2_ACCESS_KEY_ID,

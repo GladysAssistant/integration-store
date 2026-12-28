@@ -55,6 +55,14 @@ export function docsFilePath(lang) {
 // the store), through the `entry_url` each index entry carries.
 export const INTEGRATIONS_DIR_NAME = 'integrations';
 
+// First indexing date of every store_slug ever indexed. Published on its own
+// so that it survives an integration leaving the index and coming back.
+export const FIRST_SEEN_FILE_NAME = 'first-seen.json';
+
+// Largest share of the previously published integrations a crawl may lose and
+// still be published (see checkIndexShrink).
+export const MAX_INDEX_SHRINK_RATIO = 0.1;
+
 /**
  * File name of the per-integration entry file, relative to INTEGRATIONS_DIR_NAME,
  * e.g. "john--gladys-open-meteo-demo.json" — the same <owner>--<repo> stem as
@@ -157,6 +165,11 @@ export const CAPABILITY_MANIFEST_FIELDS = ['widgets', 'scene_triggers', 'scene_a
 // Timeout of every outbound HTTP request: a slow host must fail fast, not
 // hang the whole indexing run.
 export const REQUEST_TIMEOUT_MS = 30 * 1000;
+// Delays before each new attempt of a download that failed transiently (5xx,
+// 429, network error). Short on purpose: they absorb a blip, while a longer
+// outage is handled by keeping the previously published entry (buildIndex) —
+// waiting it out on thousands of files would stretch the crawl for hours.
+export const DOWNLOAD_RETRY_DELAYS_MS = [1000, 3000];
 
 // Number of repositories indexed at the same time. A crawl is almost only
 // network latency, so a handful of repositories in flight divides its

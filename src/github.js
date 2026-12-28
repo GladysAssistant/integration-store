@@ -2,6 +2,7 @@ import {
   COVER_DOWNLOAD_CAP_BYTES,
   COVER_MAX_BYTES,
   DOCS_MAX_BYTES,
+  DOWNLOAD_RETRY_DELAYS_MS,
   MANIFEST_FILE_NAME,
   MANIFEST_MAX_BYTES,
   REQUEST_TIMEOUT_MS,
@@ -36,6 +37,8 @@ const SEARCH_MAX_ATTEMPTS = 3;
 const SLICE_MAX_PASSES = 3;
 const RATE_LIMIT_DEFAULT_DELAY_MS = 10 * 1000;
 const RATE_LIMIT_MAX_DELAY_MS = 60 * 1000;
+
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 /**
  * Build the headers of a GitHub API request.
@@ -158,7 +161,7 @@ export async function searchRepositoriesByTopic({
   perPage = 100,
   maxResults = SEARCH_MAX_RESULTS,
   logger = console,
-  sleepFn = (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
+  sleepFn = sleep,
   nowFn = Date.now,
 }) {
   /**
@@ -312,28 +315,85 @@ export async function searchRepositoriesByTopic({
 }
 
 /**
+ * Tell whether an HTTP status is a transient failure of the host (rate limit,
+ * 5xx) rather than a verdict on the requested file.
+ * @param {number} status - HTTP status.
+ * @returns {boolean} True when the same request may succeed later.
+ */
+function isTransientStatus(status) {
+  return status === 429 || status >= 500;
+}
+
+/**
+ * Result of a download answered with an HTTP failure: `unavailable` when it is
+ * transient, `error` when it is definitive. The distinction matters to
+ * buildIndex: an unavailable file never evicts a published integration.
+ * @param {Response} response - Fetch response, not ok.
+ * @returns {{status: 'error'|'unavailable', reason: string}} Result.
+ */
+function httpFailure(response) {
+  return {
+    status: isTransientStatus(response.status) ? 'unavailable' : 'error',
+    reason: `download failed (HTTP ${response.status})`,
+  };
+}
+
+/**
+ * Fetch a file, retrying a transient failure after each of the
+ * DOWNLOAD_RETRY_DELAYS_MS. A timeout is not retried: it already cost
+ * REQUEST_TIMEOUT_MS, and a hanging host would stall the whole crawl.
+ * @param {string} url - URL to fetch.
+ * @param {object} options - Options.
+ * @param {Function} options.fetchFn - fetch implementation.
+ * @param {Function} options.sleepFn - Delay function.
+ * @param {object} [options.requestOptions] - Extra fetch options.
+ * @returns {Promise<Response>} Last response; rejects with the last network error.
+ */
+async function fetchWithRetry(url, { fetchFn, sleepFn, requestOptions = {} }) {
+  const attempt = () =>
+    fetchFn(url, {
+      headers: { 'User-Agent': USER_AGENT },
+      signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+      ...requestOptions,
+    });
+  for (const delayMs of DOWNLOAD_RETRY_DELAYS_MS) {
+    try {
+      const response = await attempt();
+      if (!isTransientStatus(response.status)) {
+        return response;
+      }
+      await response.body?.cancel();
+    } catch (e) {
+      if (e.name === 'TimeoutError') {
+        throw e;
+      }
+    }
+    await sleepFn(delayMs);
+  }
+  return attempt();
+}
+
+/**
  * Fetch the raw manifest file at the root of a repository default branch.
  * @param {object} options - Options.
  * @param {string} options.owner - Repository owner.
  * @param {string} options.repo - Repository name.
  * @param {string} options.defaultBranch - Default branch of the repository.
  * @param {Function} [options.fetchFn] - fetch implementation, injectable for tests.
- * @returns {Promise<{status: 'ok', raw: string}|{status: 'not_found'}|{status: 'error', reason: string}>} Result.
+ * @param {Function} [options.sleepFn] - Delay function, injectable for tests.
+ * @returns {Promise<{status: 'ok', raw: string}|{status: 'not_found'}|{status: 'error'|'unavailable', reason: string}>} Result.
  */
-export async function fetchManifestFile({ owner, repo, defaultBranch, fetchFn = fetch }) {
+export async function fetchManifestFile({ owner, repo, defaultBranch, fetchFn = fetch, sleepFn = sleep }) {
   const url = `https://raw.githubusercontent.com/${owner}/${repo}/${encodeURIComponent(
     defaultBranch,
   )}/${MANIFEST_FILE_NAME}`;
   try {
-    const response = await fetchFn(url, {
-      headers: { 'User-Agent': USER_AGENT },
-      signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
-    });
+    const response = await fetchWithRetry(url, { fetchFn, sleepFn });
     if (response.status === 404) {
       return { status: 'not_found' };
     }
     if (!response.ok) {
-      return { status: 'error', reason: `download failed (HTTP ${response.status})` };
+      return httpFailure(response);
     }
     const body = await readBodyWithCap(response, MANIFEST_MAX_BYTES);
     if (!body.ok) {
@@ -341,7 +401,7 @@ export async function fetchManifestFile({ owner, repo, defaultBranch, fetchFn = 
     }
     return { status: 'ok', raw: body.data.toString('utf8') };
   } catch (e) {
-    return { status: 'error', reason: `download failed (${e.message})` };
+    return { status: 'unavailable', reason: `download failed (${e.message})` };
   }
 }
 
@@ -355,22 +415,20 @@ export async function fetchManifestFile({ owner, repo, defaultBranch, fetchFn = 
  * @param {string} options.defaultBranch - Default branch of the repository.
  * @param {string} options.lang - Language code of the file (e.g. "en").
  * @param {Function} [options.fetchFn] - fetch implementation, injectable for tests.
- * @returns {Promise<{status: 'ok', raw: string}|{status: 'not_found'}|{status: 'error', reason: string}>} Result.
+ * @param {Function} [options.sleepFn] - Delay function, injectable for tests.
+ * @returns {Promise<{status: 'ok', raw: string}|{status: 'not_found'}|{status: 'error'|'unavailable', reason: string}>} Result.
  */
-export async function fetchDocFile({ owner, repo, defaultBranch, lang, fetchFn = fetch }) {
+export async function fetchDocFile({ owner, repo, defaultBranch, lang, fetchFn = fetch, sleepFn = sleep }) {
   const url = `https://raw.githubusercontent.com/${owner}/${repo}/${encodeURIComponent(
     defaultBranch,
   )}/${docsFilePath(lang)}`;
   try {
-    const response = await fetchFn(url, {
-      headers: { 'User-Agent': USER_AGENT },
-      signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
-    });
+    const response = await fetchWithRetry(url, { fetchFn, sleepFn });
     if (response.status === 404) {
       return { status: 'not_found' };
     }
     if (!response.ok) {
-      return { status: 'error', reason: `download failed (HTTP ${response.status})` };
+      return httpFailure(response);
     }
     const body = await readBodyWithCap(response, DOCS_MAX_BYTES);
     if (!body.ok) {
@@ -378,7 +436,7 @@ export async function fetchDocFile({ owner, repo, defaultBranch, lang, fetchFn =
     }
     return { status: 'ok', raw: body.data.toString('utf8') };
   } catch (e) {
-    return { status: 'error', reason: `download failed (${e.message})` };
+    return { status: 'unavailable', reason: `download failed (${e.message})` };
   }
 }
 
@@ -390,9 +448,10 @@ export async function fetchDocFile({ owner, repo, defaultBranch, lang, fetchFn =
  * @param {object} options - Options.
  * @param {string} options.url - HTTPS URL of the cover.
  * @param {Function} [options.fetchFn] - fetch implementation, injectable for tests.
- * @returns {Promise<{status: 'ok', data: Buffer}|{status: 'error', reason: string}>} Result.
+ * @param {Function} [options.sleepFn] - Delay function, injectable for tests.
+ * @returns {Promise<{status: 'ok', data: Buffer}|{status: 'error'|'unavailable', reason: string}>} Result.
  */
-export async function downloadCover({ url, fetchFn = fetch }) {
+export async function downloadCover({ url, fetchFn = fetch, sleepFn = sleep }) {
   let parsedUrl;
   try {
     parsedUrl = new URL(url);
@@ -406,11 +465,7 @@ export async function downloadCover({ url, fetchFn = fetch }) {
     return { status: 'error', reason: 'forbidden host (private or reserved address)' };
   }
   try {
-    const response = await fetchFn(url, {
-      headers: { 'User-Agent': USER_AGENT },
-      redirect: 'manual',
-      signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
-    });
+    const response = await fetchWithRetry(url, { fetchFn, sleepFn, requestOptions: { redirect: 'manual' } });
     if (response.status >= 300 && response.status < 400) {
       return {
         status: 'error',
@@ -418,7 +473,7 @@ export async function downloadCover({ url, fetchFn = fetch }) {
       };
     }
     if (!response.ok) {
-      return { status: 'error', reason: `download failed (HTTP ${response.status})` };
+      return httpFailure(response);
     }
     const body = await readBodyWithCap(response, COVER_DOWNLOAD_CAP_BYTES);
     if (!body.ok) {
@@ -429,6 +484,6 @@ export async function downloadCover({ url, fetchFn = fetch }) {
     }
     return { status: 'ok', data: body.data };
   } catch (e) {
-    return { status: 'error', reason: `download failed (${e.message})` };
+    return { status: 'unavailable', reason: `download failed (${e.message})` };
   }
 }

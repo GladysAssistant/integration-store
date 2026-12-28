@@ -1,4 +1,4 @@
-import { EMPTY_BLOCKLIST, blocklistRejectionReason, findBlocklistEntry } from './blocklist.js';
+import { EMPTY_BLOCKLIST, blocklistRejectionReason, findBlocklistEntry, isBlocked } from './blocklist.js';
 import { resolveCategories } from './categories.js';
 import { resolveCountries } from './countries.js';
 import {
@@ -32,7 +32,7 @@ function coverFileName(repository, type) {
  * Fetch and parse the manifest of a repository.
  * @param {object} repository - Repository entry.
  * @param {Function} fetchManifestFile - Injected fetcher.
- * @returns {Promise<{manifest: object}|{rejectionReason: string}>} Parsed manifest or rejection reason.
+ * @returns {Promise<{manifest: object}|{rejectionReason: string, unavailable?: boolean}>} Parsed manifest, or rejection reason (`unavailable` when it is a transient failure, not a verdict).
  */
 async function resolveManifest(repository, fetchManifestFile) {
   const result = await fetchManifestFile({
@@ -43,8 +43,11 @@ async function resolveManifest(repository, fetchManifestFile) {
   if (result.status === 'not_found') {
     return { rejectionReason: `${MANIFEST_FILE_NAME}: file not found at the root of the default branch` };
   }
-  if (result.status === 'error') {
-    return { rejectionReason: `${MANIFEST_FILE_NAME}: ${result.reason}` };
+  if (result.status === 'error' || result.status === 'unavailable') {
+    return {
+      rejectionReason: `${MANIFEST_FILE_NAME}: ${result.reason}`,
+      unavailable: result.status === 'unavailable',
+    };
   }
   try {
     return { manifest: JSON.parse(result.raw) };
@@ -61,12 +64,15 @@ async function resolveManifest(repository, fetchManifestFile) {
  * skipped with a warning when present but too small or undownloadable, and
  * silently absent otherwise. Valid files are re-hosted next to the covers,
  * and the index references the re-hosted URLs (C.6), one per language found.
+ * An optional file that is transiently unavailable keeps the URL of the
+ * previous index: its re-hosted copy is still in the bucket.
  * @param {object} repository - Repository entry.
  * @param {Function} fetchDocFile - Injected doc fetcher.
  * @param {string} storeBaseUrl - Public base URL of the published store.
- * @returns {Promise<{docs: object, docsFiles: {fileName: string, data: Buffer}[], warnings: string[]}|{rejectionReason: string}>} Re-hosted URLs, files and warnings, or rejection reason.
+ * @param {object|undefined} previousEntry - Entry of the repository in the previous index, if any.
+ * @returns {Promise<{docs: object, docsFiles: {fileName: string, data: Buffer}[], warnings: string[]}|{rejectionReason: string, unavailable: boolean}>} Re-hosted URLs, files and warnings, or rejection reason (`unavailable` when it is a transient failure, not a verdict).
  */
-async function resolveDocs(repository, fetchDocFile, storeBaseUrl) {
+async function resolveDocs(repository, fetchDocFile, storeBaseUrl, previousEntry) {
   const docs = {};
   const docsFiles = [];
   const warnings = [];
@@ -88,14 +94,20 @@ async function resolveDocs(repository, fetchDocFile, storeBaseUrl) {
         continue;
       }
       problem = 'file not found — user documentation is mandatory';
-    } else if (result.status === 'error') {
+    } else if (result.status === 'error' || result.status === 'unavailable') {
       problem = result.reason;
     } else if (result.raw.trim().length < DOCS_MIN_CHARS) {
       problem = `must hold at least ${DOCS_MIN_CHARS} characters of user documentation`;
     }
     if (problem !== null) {
       if (mandatory) {
-        return { rejectionReason: `${path}: ${problem}` };
+        return { rejectionReason: `${path}: ${problem}`, unavailable: result.status === 'unavailable' };
+      }
+      const previousUrl = previousEntry?.docs?.[lang];
+      if (result.status === 'unavailable' && previousUrl !== undefined) {
+        docs[lang] = previousUrl;
+        warnings.push(`${path}: ${problem} — previously published version kept`);
+        continue;
       }
       warnings.push(`${path}: ${problem} — indexed without the ${lang} documentation`);
       continue;
@@ -110,14 +122,16 @@ async function resolveDocs(repository, fetchDocFile, storeBaseUrl) {
 /**
  * Download, validate and prepare the re-hosting of a cover. A missing or
  * invalid cover never rejects the integration: it gets the placeholder and a
- * warning is published in rejected.json (C.1).
+ * warning is published in rejected.json (C.1). A cover that is transiently
+ * unavailable keeps the one of the previous index, still in the bucket.
  * @param {object} repository - Repository entry.
  * @param {object} manifest - Validated manifest.
  * @param {Function} downloadCover - Injected downloader.
  * @param {string} storeBaseUrl - Public base URL of the published store.
+ * @param {object|undefined} previousEntry - Entry of the repository in the previous index, if any.
  * @returns {Promise<{coverUrl: string, coverFile: {fileName: string, data: Buffer}|null, warning: string|null}>} Result.
  */
-async function resolveCover(repository, manifest, downloadCover, storeBaseUrl) {
+async function resolveCover(repository, manifest, downloadCover, storeBaseUrl, previousEntry) {
   const placeholder = {
     coverUrl: `${storeBaseUrl}/covers/${PLACEHOLDER_COVER_FILE_NAME}`,
     coverFile: null,
@@ -126,7 +140,15 @@ async function resolveCover(repository, manifest, downloadCover, storeBaseUrl) {
     return { ...placeholder, warning: 'cover_image: missing — placeholder used' };
   }
   const downloaded = await downloadCover({ url: manifest.cover_image });
-  if (downloaded.status === 'error') {
+  const previousCoverUrl = previousEntry?.cover_url ?? placeholder.coverUrl;
+  if (downloaded.status === 'unavailable' && previousCoverUrl !== placeholder.coverUrl) {
+    return {
+      coverUrl: previousCoverUrl,
+      coverFile: null,
+      warning: `cover_image: ${downloaded.reason} — previously published cover kept`,
+    };
+  }
+  if (downloaded.status !== 'ok') {
     return { ...placeholder, warning: `cover_image: ${downloaded.reason} — placeholder used` };
   }
   const validation = validateCover(downloaded.data);
@@ -144,8 +166,8 @@ async function resolveCover(repository, manifest, downloadCover, storeBaseUrl) {
 /**
  * First indexing date of a store_slug ("Newest first" sort,
  * integration-catalog-categories.md §4): carried over from the previous
- * index, never recomputed. A slug the previous index does not know is first
- * indexed by this very crawl (its date is `now`); a slug it knows without a
+ * crawls, never recomputed. A slug they do not know is first indexed by this
+ * very crawl (its date is `now`); a slug the previous index knows without a
  * `first_seen_at` predates the persistence of the field, and is backfilled
  * once from the repository creation date — always present in the GitHub
  * search payload, which is why the spec's next fallback (the first commit
@@ -155,18 +177,53 @@ async function resolveCover(repository, manifest, downloadCover, storeBaseUrl) {
  * @param {object} repository - Repository entry.
  * @param {object|null} previousIndex - Index published by the previous crawl.
  * @param {Map<string, object>} previousEntries - Previous index entries by store_slug.
+ * @param {object} firstSeenDates - Known first indexing dates by store_slug.
  * @param {string} now - ISO 8601 timestamp of the crawl.
  * @returns {string} ISO 8601 first indexing date.
  */
-function resolveFirstSeenAt(repository, previousIndex, previousEntries, now) {
-  const previousEntry = previousEntries.get(repository.storeSlug);
-  if (previousEntry === undefined) {
+function resolveFirstSeenAt(repository, previousIndex, previousEntries, firstSeenDates, now) {
+  const knownDate = firstSeenDates[repository.storeSlug];
+  if (knownDate !== undefined) {
+    return knownDate;
+  }
+  if (!previousEntries.has(repository.storeSlug)) {
     return now;
   }
-  if (typeof previousEntry.first_seen_at === 'string') {
-    return previousEntry.first_seen_at;
-  }
   return repository.createdAt ?? previousIndex.generated_at ?? now;
+}
+
+/**
+ * First indexing dates known before this crawl: the published first-seen.json,
+ * completed by the previous index for the slugs it lacks (the first crawl
+ * after the file was introduced, or a file that failed to upload).
+ * @param {object|null} previousIndex - Index published by the previous crawl.
+ * @param {object} previousFirstSeen - first-seen.json published by the previous crawl.
+ * @returns {object} Map of store_slug → ISO 8601 date.
+ */
+function mergeFirstSeenDates(previousIndex, previousFirstSeen) {
+  const indexDates = (previousIndex?.integrations ?? [])
+    .filter((entry) => typeof entry.first_seen_at === 'string')
+    .map((entry) => [entry.store_slug, entry.first_seen_at]);
+  return { ...Object.fromEntries(indexDates), ...previousFirstSeen };
+}
+
+/**
+ * first-seen.json content: every date known before this crawl plus the ones
+ * it stamped, sorted by store_slug. A slug that left the index stays in it, so
+ * an integration that comes back keeps its date — except a blocked one, which
+ * starts over if it is ever unblocked (README § Moderation).
+ * @param {object} firstSeenDates - Dates known before this crawl.
+ * @param {object[]} integrations - Entries of the new index.
+ * @param {{repositories: object, owners: object}} blocklist - Loaded blocklist.
+ * @returns {object} Map of store_slug → ISO 8601 date.
+ */
+function buildFirstSeen(firstSeenDates, integrations, blocklist) {
+  const newDates = integrations.map((entry) => [entry.store_slug, entry.first_seen_at]);
+  return Object.fromEntries(
+    Object.entries({ ...firstSeenDates, ...Object.fromEntries(newDates) })
+      .filter(([storeSlug]) => !isBlocked(storeSlug, blocklist))
+      .sort(([a], [b]) => a.localeCompare(b)),
+  );
 }
 
 /**
@@ -175,7 +232,9 @@ function resolveFirstSeenAt(repository, previousIndex, previousEntries, now) {
  * (docs/en.md + docs/fr.md, re-hosted, plus the optional languages when
  * present), check that the Docker images (main and sub-containers) actually
  * exist on their registry, validate and re-host the cover, and resolve the
- * catalog fields of its entry. It touches no shared state, so buildIndex can
+ * catalog fields of its entry. When GitHub cannot serve its mandatory files
+ * (transient failure, not a verdict), the entry of the previous index is kept
+ * as is instead of evicting it. It touches no shared state, so buildIndex can
  * index many repositories concurrently and merge them in store_slug order.
  * @param {object} repository - Repository entry.
  * @param {object} context - The buildIndex options, defaults applied, plus `previousEntries` (previous index entries by store_slug).
@@ -195,6 +254,7 @@ async function indexRepository(
     countryFallback,
     previousIndex,
     previousEntries,
+    firstSeenDates,
     blocklist,
   },
 ) {
@@ -214,10 +274,24 @@ async function indexRepository(
     return excluded();
   }
 
-  const { manifest, rejectionReason } = await resolveManifest(repository, fetchManifestFile);
+  const previousEntry = previousEntries.get(repository.storeSlug);
+  const firstSeenAt = resolveFirstSeenAt(repository, previousIndex, previousEntries, firstSeenDates, now);
+  const rejectOrKeepPrevious = (reason, unavailable) => {
+    if (!unavailable || previousEntry === undefined) {
+      reject(REJECTION_LEVELS.ERROR, reason);
+      return excluded();
+    }
+    reject(REJECTION_LEVELS.WARNING, `${reason} — previously published entry kept`);
+    return { ...excluded(), integration: { ...previousEntry, first_seen_at: firstSeenAt } };
+  };
+
+  const {
+    manifest,
+    rejectionReason,
+    unavailable: manifestUnavailable,
+  } = await resolveManifest(repository, fetchManifestFile);
   if (rejectionReason !== undefined) {
-    reject(REJECTION_LEVELS.ERROR, rejectionReason);
-    return excluded();
+    return rejectOrKeepPrevious(rejectionReason, manifestUnavailable);
   }
 
   const validation = validateManifest(manifest);
@@ -234,10 +308,10 @@ async function indexRepository(
     docsFiles,
     warnings: docsWarnings,
     rejectionReason: docsRejectionReason,
-  } = await resolveDocs(repository, fetchDocFile, storeBaseUrl);
+    unavailable: docsUnavailable,
+  } = await resolveDocs(repository, fetchDocFile, storeBaseUrl, previousEntry);
   if (docsRejectionReason !== undefined) {
-    reject(REJECTION_LEVELS.ERROR, docsRejectionReason);
-    return excluded();
+    return rejectOrKeepPrevious(docsRejectionReason, docsUnavailable);
   }
   docsWarnings.forEach((docsWarning) => reject(REJECTION_LEVELS.WARNING, docsWarning));
 
@@ -269,7 +343,13 @@ async function indexRepository(
     return excluded();
   }
 
-  const { coverUrl, coverFile, warning } = await resolveCover(repository, manifest, downloadCover, storeBaseUrl);
+  const { coverUrl, coverFile, warning } = await resolveCover(
+    repository,
+    manifest,
+    downloadCover,
+    storeBaseUrl,
+    previousEntry,
+  );
   if (warning !== null) {
     reject(REJECTION_LEVELS.WARNING, warning);
   }
@@ -310,7 +390,7 @@ async function indexRepository(
     },
     categories,
     countries,
-    first_seen_at: resolveFirstSeenAt(repository, previousIndex, previousEntries, now),
+    first_seen_at: firstSeenAt,
   };
 
   return { rejected, integration, coverFile, docsFiles };
@@ -337,9 +417,10 @@ async function indexRepository(
  * @param {object} [options.categoryAdditions] - Map of store_slug → categories appended to the resolved ones (data/category-fallback.json).
  * @param {object} [options.countryFallback] - Map of store_slug → fallback countries (data/country-fallback.json).
  * @param {object|null} options.previousIndex - Index published by the previous crawl (first_seen_at continuity), null when none exists yet.
+ * @param {object} [options.previousFirstSeen] - first-seen.json published by the previous crawl (store_slug → date).
  * @param {{repositories: object, owners: object}} [options.blocklist] - Blocked repositories and owners (data/blocklist.json).
  * @param {number} [options.concurrency] - Number of repositories indexed at the same time.
- * @returns {Promise<{index: object, rejected: object[], coverFiles: {fileName: string, data: Buffer}[], docsFiles: {fileName: string, data: Buffer}[]}>} Build result.
+ * @returns {Promise<{index: object, firstSeen: object, rejected: object[], coverFiles: {fileName: string, data: Buffer}[], docsFiles: {fileName: string, data: Buffer}[]}>} Build result.
  */
 export async function buildIndex({
   repositories,
@@ -353,9 +434,11 @@ export async function buildIndex({
   categoryAdditions = {},
   countryFallback = {},
   previousIndex = null,
+  previousFirstSeen = {},
   blocklist = EMPTY_BLOCKLIST,
   concurrency = INDEX_CONCURRENCY,
 }) {
+  const firstSeenDates = mergeFirstSeenDates(previousIndex, previousFirstSeen);
   const context = {
     fetchManifestFile,
     fetchDocFile,
@@ -368,19 +451,22 @@ export async function buildIndex({
     countryFallback,
     previousIndex,
     previousEntries: new Map((previousIndex?.integrations ?? []).map((entry) => [entry.store_slug, entry])),
+    firstSeenDates,
     blocklist,
   };
   const sortedRepositories = [...repositories].sort((a, b) => a.storeSlug.localeCompare(b.storeSlug));
   const results = await mapWithConcurrency(sortedRepositories, concurrency, (repository) =>
     indexRepository(repository, context),
   );
+  const integrations = results.flatMap((result) => (result.integration === null ? [] : [result.integration]));
 
   return {
     index: {
       index_format: INDEX_FORMAT,
       generated_at: now,
-      integrations: results.flatMap((result) => (result.integration === null ? [] : [result.integration])),
+      integrations,
     },
+    firstSeen: buildFirstSeen(firstSeenDates, integrations, blocklist),
     rejected: results.flatMap((result) => result.rejected),
     coverFiles: results.flatMap((result) => (result.coverFile === null ? [] : [result.coverFile])),
     docsFiles: results.flatMap((result) => result.docsFiles),
