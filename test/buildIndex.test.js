@@ -794,6 +794,29 @@ describe('buildIndex', () => {
       ]);
     });
 
+    it('should restore a corrected date in the index and in the published dates', async () => {
+      const { index, firstSeen } = await buildIndex({
+        ...optionsFor(repository('john', 'reset-by-mistake')),
+        previousIndex: {
+          generated_at: '2026-07-13T07:00:00.000Z',
+          integrations: [{ store_slug: 'john/reset-by-mistake', first_seen_at: '2026-07-12T23:46:25.254Z' }],
+        },
+        previousFirstSeen: { 'john/reset-by-mistake': '2026-07-12T23:46:25.254Z' },
+        firstSeenCorrections: { 'john/reset-by-mistake': '2026-03-01T00:00:00.000Z' },
+      });
+      expect(index.integrations[0].first_seen_at).to.equal('2026-03-01T00:00:00.000Z');
+      expect(firstSeen).to.deep.equal({ 'john/reset-by-mistake': '2026-03-01T00:00:00.000Z' });
+    });
+
+    it('should not give a corrected date to an integration that has no published date', async () => {
+      const { index } = await buildIndex({
+        ...optionsFor(repository('john', 'brand-new')),
+        previousIndex: { generated_at: '2026-07-13T07:00:00.000Z', integrations: [] },
+        firstSeenCorrections: { 'john/brand-new': '2026-03-01T00:00:00.000Z' },
+      });
+      expect(index.integrations[0].first_seen_at).to.equal(NOW);
+    });
+
     it('should forget the date of a blocked integration', async () => {
       const { firstSeen } = await buildIndex({
         ...optionsFor(repository('mallory', 'evil')),
