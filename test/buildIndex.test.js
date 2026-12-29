@@ -679,6 +679,9 @@ describe('buildIndex', () => {
   });
 
   describe('first_seen_at', () => {
+    // Date stamped by mistake on integrations that were already indexed.
+    const RESET_AT = '2026-07-12T23:46:25.254Z';
+
     const noCoverManifest = () => {
       const m = manifest();
       delete m.cover_image;
@@ -792,6 +795,39 @@ describe('buildIndex', () => {
         ['john/brand-new', NOW],
         ['zoe/in-previous-index', '2026-04-01T00:00:00.000Z'],
       ]);
+    });
+
+    it('should restore a corrected date in the index and in the published dates', async () => {
+      const { index, firstSeen } = await buildIndex({
+        ...optionsFor(repository('john', 'reset-by-mistake')),
+        previousIndex: {
+          generated_at: '2026-07-13T07:00:00.000Z',
+          integrations: [{ store_slug: 'john/reset-by-mistake', first_seen_at: RESET_AT }],
+        },
+        previousFirstSeen: { 'john/reset-by-mistake': RESET_AT },
+        firstSeenCorrections: [{ published: RESET_AT, dates: { 'john/reset-by-mistake': '2026-03-01T00:00:00.000Z' } }],
+      });
+      expect(index.integrations[0].first_seen_at).to.equal('2026-03-01T00:00:00.000Z');
+      expect(firstSeen).to.deep.equal({ 'john/reset-by-mistake': '2026-03-01T00:00:00.000Z' });
+    });
+
+    it('should let an unblocked integration start over, on its first crawl and on the next ones', async () => {
+      const firstSeenCorrections = [{ published: RESET_AT, dates: { 'john/unblocked': '2026-03-01T00:00:00.000Z' } }];
+      const first = await buildIndex({
+        ...optionsFor(repository('john', 'unblocked')),
+        previousIndex: { generated_at: '2026-07-13T07:00:00.000Z', integrations: [] },
+        firstSeenCorrections,
+      });
+      expect(first.index.integrations[0].first_seen_at).to.equal(NOW);
+      const next = await buildIndex({
+        ...optionsFor(repository('john', 'unblocked')),
+        now: '2026-07-13T09:00:00.000Z',
+        previousIndex: first.index,
+        previousFirstSeen: first.firstSeen,
+        firstSeenCorrections,
+      });
+      expect(next.index.integrations[0].first_seen_at).to.equal(NOW);
+      expect(next.firstSeen).to.deep.equal({ 'john/unblocked': NOW });
     });
 
     it('should forget the date of a blocked integration', async () => {

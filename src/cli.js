@@ -5,6 +5,7 @@ import { loadCountryFallback } from './countries.js';
 import { checkDockerImage } from './checkDockerImage.js';
 import { checkIndexShrink } from './checkIndexShrink.js';
 import { DEFAULT_OUTPUT_DIR, DEFAULT_STORE_BASE_URL, REJECTION_LEVELS, STORE_TOPIC } from './constants.js';
+import { loadFirstSeenCorrections } from './firstSeenCorrections.js';
 import { downloadCover, fetchDocFile, fetchManifestFile, searchRepositoriesByTopic } from './github.js';
 import { fetchPreviousFirstSeen, fetchPreviousIndex } from './previousIndex.js';
 import { createR2Client, createR2ListObjects, createR2PutObject, uploadDirectory } from './uploadToR2.js';
@@ -45,6 +46,7 @@ const { index, firstSeen, rejected, coverFiles, docsFiles } = await buildIndex({
   countryFallback: loadCountryFallback(),
   previousIndex,
   previousFirstSeen,
+  firstSeenCorrections: loadFirstSeenCorrections(),
   blocklist,
 });
 

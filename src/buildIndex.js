@@ -14,6 +14,7 @@ import {
   docsFilePath,
   integrationEntryFileName,
 } from './constants.js';
+import { applyFirstSeenCorrections } from './firstSeenCorrections.js';
 import { mapWithConcurrency } from './mapWithConcurrency.js';
 import { validateCover } from './validateCover.js';
 import { validateManifest } from './validateManifest.js';
@@ -195,16 +196,18 @@ function resolveFirstSeenAt(repository, previousIndex, previousEntries, firstSee
 /**
  * First indexing dates known before this crawl: the published first-seen.json,
  * completed by the previous index for the slugs it lacks (the first crawl
- * after the file was introduced, or a file that failed to upload).
+ * after the file was introduced, or a file that failed to upload), then
+ * corrected by the dates restored by hand (data/first-seen-corrections.json).
  * @param {object|null} previousIndex - Index published by the previous crawl.
  * @param {object} previousFirstSeen - first-seen.json published by the previous crawl.
+ * @param {{published: string, dates: object}[]} firstSeenCorrections - Dates to restore, by date stamped by mistake.
  * @returns {object} Map of store_slug → ISO 8601 date.
  */
-function mergeFirstSeenDates(previousIndex, previousFirstSeen) {
+function mergeFirstSeenDates(previousIndex, previousFirstSeen, firstSeenCorrections) {
   const indexDates = (previousIndex?.integrations ?? [])
     .filter((entry) => typeof entry.first_seen_at === 'string')
     .map((entry) => [entry.store_slug, entry.first_seen_at]);
-  return { ...Object.fromEntries(indexDates), ...previousFirstSeen };
+  return applyFirstSeenCorrections({ ...Object.fromEntries(indexDates), ...previousFirstSeen }, firstSeenCorrections);
 }
 
 /**
@@ -418,6 +421,7 @@ async function indexRepository(
  * @param {object} [options.countryFallback] - Map of store_slug → fallback countries (data/country-fallback.json).
  * @param {object|null} options.previousIndex - Index published by the previous crawl (first_seen_at continuity), null when none exists yet.
  * @param {object} [options.previousFirstSeen] - first-seen.json published by the previous crawl (store_slug → date).
+ * @param {{published: string, dates: object}[]} [options.firstSeenCorrections] - Dates restored by hand after an incident (data/first-seen-corrections.json).
  * @param {{repositories: object, owners: object}} [options.blocklist] - Blocked repositories and owners (data/blocklist.json).
  * @param {number} [options.concurrency] - Number of repositories indexed at the same time.
  * @returns {Promise<{index: object, firstSeen: object, rejected: object[], coverFiles: {fileName: string, data: Buffer}[], docsFiles: {fileName: string, data: Buffer}[]}>} Build result.
@@ -435,10 +439,11 @@ export async function buildIndex({
   countryFallback = {},
   previousIndex = null,
   previousFirstSeen = {},
+  firstSeenCorrections = [],
   blocklist = EMPTY_BLOCKLIST,
   concurrency = INDEX_CONCURRENCY,
 }) {
-  const firstSeenDates = mergeFirstSeenDates(previousIndex, previousFirstSeen);
+  const firstSeenDates = mergeFirstSeenDates(previousIndex, previousFirstSeen, firstSeenCorrections);
   const context = {
     fetchManifestFile,
     fetchDocFile,
