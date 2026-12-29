@@ -200,7 +200,7 @@ function resolveFirstSeenAt(repository, previousIndex, previousEntries, firstSee
  * corrected by the dates restored by hand (data/first-seen-corrections.json).
  * @param {object|null} previousIndex - Index published by the previous crawl.
  * @param {object} previousFirstSeen - first-seen.json published by the previous crawl.
- * @param {object} firstSeenCorrections - Restored dates by store_slug.
+ * @param {{published: string, dates: object}[]} firstSeenCorrections - Dates to restore, by date stamped by mistake.
  * @returns {object} Map of store_slug → ISO 8601 date.
  */
 function mergeFirstSeenDates(previousIndex, previousFirstSeen, firstSeenCorrections) {
@@ -421,7 +421,7 @@ async function indexRepository(
  * @param {object} [options.countryFallback] - Map of store_slug → fallback countries (data/country-fallback.json).
  * @param {object|null} options.previousIndex - Index published by the previous crawl (first_seen_at continuity), null when none exists yet.
  * @param {object} [options.previousFirstSeen] - first-seen.json published by the previous crawl (store_slug → date).
- * @param {object} [options.firstSeenCorrections] - Dates restored by hand, which replace a later published one (data/first-seen-corrections.json).
+ * @param {{published: string, dates: object}[]} [options.firstSeenCorrections] - Dates restored by hand after an incident (data/first-seen-corrections.json).
  * @param {{repositories: object, owners: object}} [options.blocklist] - Blocked repositories and owners (data/blocklist.json).
  * @param {number} [options.concurrency] - Number of repositories indexed at the same time.
  * @returns {Promise<{index: object, firstSeen: object, rejected: object[], coverFiles: {fileName: string, data: Buffer}[], docsFiles: {fileName: string, data: Buffer}[]}>} Build result.
@@ -439,7 +439,7 @@ export async function buildIndex({
   countryFallback = {},
   previousIndex = null,
   previousFirstSeen = {},
-  firstSeenCorrections = {},
+  firstSeenCorrections = [],
   blocklist = EMPTY_BLOCKLIST,
   concurrency = INDEX_CONCURRENCY,
 }) {
