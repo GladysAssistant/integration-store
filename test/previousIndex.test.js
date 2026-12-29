@@ -1,6 +1,11 @@
 import { expect } from 'chai';
 
-import { fetchPreviousFirstSeen, fetchPreviousIndex } from '../src/previousIndex.js';
+import {
+  fetchPreviousFirstSeen,
+  fetchPreviousIndex,
+  loadFirstSeenRestore,
+  restoreFirstSeen,
+} from '../src/previousIndex.js';
 
 const STORE_BASE_URL = 'https://gladysassistant.github.io/integration-store';
 
@@ -100,6 +105,35 @@ describe('fetchPreviousFirstSeen', () => {
       } catch (e) {
         expect(e.message).to.equal('previous first-seen dates has an unexpected shape: refusing to rebuild without it');
       }
+    }
+  });
+});
+
+describe('restoreFirstSeen', () => {
+  it('should put an overwritten date back, whatever its precision', () => {
+    const published = { 'john/demo': '2026-12-27T23:46:25.254Z', 'john/old': '2026-12-27T23:46:25.254Z' };
+    const restored = { 'john/demo': '2026-10-01T00:00:00.000Z', 'john/old': '2026-07-20T16:03:15Z' };
+    expect(restoreFirstSeen(published, restored)).to.deep.equal(restored);
+  });
+
+  it('should never move a date later', () => {
+    const published = { 'john/demo': '2026-09-01T00:00:00.000Z' };
+    expect(restoreFirstSeen(published, { 'john/demo': '2026-10-01T00:00:00.000Z' })).to.deep.equal(published);
+  });
+
+  it('should leave alone a slug missing on either side', () => {
+    const published = { 'john/new': '2026-12-28T00:00:00.000Z' };
+    expect(restoreFirstSeen(published, { 'mallory/blocked': '2026-10-01T00:00:00.000Z' })).to.deep.equal(published);
+  });
+});
+
+describe('loadFirstSeenRestore', () => {
+  it('should hold valid dates, all prior to the incident', () => {
+    const dates = Object.entries(loadFirstSeenRestore());
+    expect(dates).to.not.have.lengthOf(0);
+    for (const [storeSlug, date] of dates) {
+      expect(storeSlug).to.match(/^[^/]+\/[^/]+$/);
+      expect(Date.parse(date)).to.be.below(Date.parse('2026-12-27T07:06:00.000Z'));
     }
   });
 });
