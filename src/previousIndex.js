@@ -1,6 +1,11 @@
+import { readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
+
 import { FIRST_SEEN_FILE_NAME, REQUEST_TIMEOUT_MS } from './constants.js';
 
 const USER_AGENT = 'gladys-integration-store-indexer';
+
+const restorePath = fileURLToPath(new URL('../data/first-seen-restore.json', import.meta.url));
 
 /**
  * Download a JSON document published by the previous crawl. A 404 means it was
@@ -77,4 +82,29 @@ export async function fetchPreviousFirstSeen({ storeBaseUrl, fetchFn = fetch }) 
     fetchFn,
   });
   return firstSeen ?? {};
+}
+
+/**
+ * Load the first indexing dates to restore (data/first-seen-restore.json).
+ * @returns {object} Map of store_slug → ISO 8601 date.
+ */
+export function loadFirstSeenRestore() {
+  return JSON.parse(readFileSync(restorePath, 'utf8')).dates;
+}
+
+/**
+ * Put back the first indexing dates an incident overwrote. A date is only ever
+ * moved earlier, and a slug without a published date is left alone (a blocked
+ * integration starts over): applying the same file again changes nothing.
+ * @param {object} firstSeen - Published dates by store_slug.
+ * @param {object} restoredDates - Dates to restore by store_slug.
+ * @returns {object} Map of store_slug → ISO 8601 date.
+ */
+export function restoreFirstSeen(firstSeen, restoredDates) {
+  return Object.fromEntries(
+    Object.entries(firstSeen).map(([storeSlug, date]) => {
+      const restored = restoredDates[storeSlug];
+      return [storeSlug, Date.parse(restored) < Date.parse(date) ? restored : date];
+    }),
+  );
 }
